@@ -336,6 +336,8 @@ func (s *server) setPartnerKey(w http.ResponseWriter, r *http.Request) {
 		message(w, 500, "保存 API 密钥失败。")
 		return
 	}
+	// 尾号单独存：vault 只留哈希，后台面板要靠尾号辨认是哪把钥匙。
+	s.savePartnerKeyTail(key)
 	reply(w, 200, map[string]any{"ok": true, "tail": tail(key)})
 }
 
@@ -346,6 +348,7 @@ func (s *server) rotatePartnerKey(w http.ResponseWriter, r *http.Request) {
 		message(w, 500, "生成 API 密钥失败。")
 		return
 	}
+	s.savePartnerKeyTail(key)
 	reply(w, 200, map[string]any{"ok": true, "key": key, "tail": tail(key)})
 }
 
@@ -353,12 +356,19 @@ func (s *server) rotatePartnerKey(w http.ResponseWriter, r *http.Request) {
 func (s *server) partnerKeyStatus(w http.ResponseWriter, r *http.Request) {
 	stored, err := s.vault.Get("partner-key")
 	if err != nil {
-		reply(w, 200, map[string]any{"configured": false})
+		reply(w, 200, map[string]any{"configured": false, "tail": ""})
 		return
 	}
 	defer clear(stored)
 	configured := strings.TrimSpace(string(stored)) != ""
-	reply(w, 200, map[string]any{"configured": configured})
+	keyTail := ""
+	if configured {
+		if t, _ := s.vault.Get(partnerKeyTailRecord); len(t) > 0 {
+			keyTail = strings.TrimSpace(string(t))
+			clear(t)
+		}
+	}
+	reply(w, 200, map[string]any{"configured": configured, "tail": keyTail})
 }
 
 var _ = errNoPartnerKey

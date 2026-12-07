@@ -11,6 +11,8 @@ import {
   Typography,
 } from "@mui/material";
 import SendOutlined from "@mui/icons-material/SendOutlined";
+import OpenInNewRounded from "@mui/icons-material/OpenInNewRounded";
+import RestartAltRounded from "@mui/icons-material/RestartAltRounded";
 import { Panel } from "./Panel";
 import { adminApi, formatTime } from "./adminApi";
 
@@ -37,6 +39,8 @@ type Stage = {
   error?: string;
   category?: string;
   hint?: string;
+  // 3DS / 银行验证待完成时，后端把当次订单的 Stripe 付款链接带上。
+  checkout_url?: string;
 };
 
 type Diagnosis = {
@@ -65,6 +69,8 @@ type Task = {
   card_last4?: string;
   message?: string;
   diagnosis?: Diagnosis;
+  // 同 Stage.checkout_url：失败但订单仍 open 时的 Stripe 付款链接。
+  checkout_url?: string;
 };
 
 type Plan = { months: number; amount: number; currency: string };
@@ -105,6 +111,11 @@ export function GiftNowPanel({ disabled = false }: { disabled?: boolean }) {
   // "还没有赠送记录"，否则刚打开页面的人会以为真的没记录。
   const [tasksLoaded, setTasksLoaded] = useState(false);
   const [current, setCurrent] = useState<string>("");
+  // 一键重置：失败后再次点「开始赠送」可能被卡死的订单记录挡回
+  // （"creation retry budget is unavailable or exhausted"），运营需要一个
+  // 面板出口而不是改库。
+  const [resetting, setResetting] = useState(false);
+  const [resetMsg, setResetMsg] = useState("");
   const pollRef = useRef<number | null>(null);
   // 提交守卫：同步生效，用来挡住连续点击。详见 start() 里的说明。
   const submitting = useRef(false);
@@ -204,6 +215,31 @@ export function GiftNowPanel({ disabled = false }: { disabled?: boolean }) {
     }
   };
 
+  // 重置该接收方名下卡死的失败订单。安全规则全在后端：
+  // 只清不含付款证据的记录；3DS 挂起单、已提交、已成功的一律保留
+  // 并在返回的 kept 里说明原因，前端只负责展示。
+  const resetStuck = async () => {
+    const name = username.trim().replace(/^@/, "");
+    if (!name || resetting) return;
+    setResetting(true);
+    setResetMsg("");
+    try {
+      const r = await adminApi<{ cleared: number; kept?: string[]; message: string }>(
+        "/api/admin/gift/reset",
+        { username: name },
+      );
+      const kept = r.kept?.length
+        ? ` 有 ${r.kept.length} 条记录因含付款证据被保留：${r.kept.join("；")}`
+        : "";
+      setResetMsg(r.message + kept);
+      await loadTasks();
+    } catch (e) {
+      setResetMsg(e instanceof Error ? e.message : "重置失败，请稍后重试。");
+    } finally {
+      setResetting(false);
+    }
+  };
+
   return (
     <Panel
       id="gift-now"
@@ -268,6 +304,29 @@ export function GiftNowPanel({ disabled = false }: { disabled?: boolean }) {
           {busy ? "正在赠送…" : "开始赠送"}
         </Button>
       </Stack>
+
+      {/* 一键重置入口。放在表单下方而不是失败卡片里：卡片是历史记录，
+          运营此刻在输入框里填的就是想重试的账号，这里最顺手。 */}
+      <Box sx={{ mt: 2, display: "flex", alignItems: "center", gap: 1.5, flexWrap: "wrap" }}>
+        <Button
+          size="small"
+          variant="outlined"
+          color="warning"
+          disabled={resetting || busy || !username.trim()}
+          startIcon={<RestartAltRounded />}
+          onClick={() => void resetStuck()}
+        >
+          {resetting ? "正在重置…" : "重置赠送状态"}
+        </Button>
+        <Typography variant="caption" color="text.secondary">
+          失败后再次赠送如提示鉴权失败或订单被占用，先点此清空该账号的失败订单记录，再重新发起。已提交付款的订单不会被清除。
+        </Typography>
+      </Box>
+      {resetMsg && (
+        <Alert severity="info" sx={{ mt: 1 }} onClose={() => setResetMsg("")}>
+          {resetMsg}
+        </Alert>
+      )}
 
       {error && (
         <Alert severity="error" sx={{ mt: 2 }} onClose={() => setError("")}>
@@ -397,6 +456,41 @@ function TaskCard({ task }: { task: Task }) {
           <Typography variant="caption" display="block" sx={{ mb: 0.75, overflowWrap: "anywhere" }}>
             原始错误：{d.detail}
           </Typography>
+
+          {/* 3DS / 银行验证待完成：订单还活着。把 Stripe 付款链接直接贴在
+              失败卡片上，运营点开完成验证即可 —— 不用去 vault、Stripe 后台
+              或服务日志里翻记录（2026-10-12 的教训：页面只说"未完成"，
+              运营完全不知道该干什么）。 */}
+          {(task.checkout_url || task.stage?.checkout_url) && (
+            <Box sx={{ mb: 1, p: 1, border: 1, borderColor: "warning.main", borderRadius: 1 }}>
+              <Typography variant="body2" sx={{ fontWeight: 650, mb: 0.5 }}>
+                订单仍在等待银行验证（未作废、未重复扣款）
+              </Typography>
+              <TextField
+                fullWidth
+                size="small"
+                label="Stripe 付款链接"
+                value={task.checkout_url || task.stage?.checkout_url}
+                slotProps={{ input: { readOnly: true } }}
+                onFocus={(e) => e.target.select()}
+                sx={{ mb: 0.75 }}
+              />
+              <Button
+                component="a"
+                href={task.checkout_url || task.stage?.checkout_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                variant="contained"
+                color="warning"
+                startIcon={<OpenInNewRounded />}
+              >
+                打开完成银行验证（3DS）
+              </Button>
+              <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.5 }}>
+                完成验证后回到本页等待系统核对，切勿重复发起赠送。
+              </Typography>
+            </Box>
+          )}
 
           <Typography variant="body2" sx={{ fontWeight: 600 }}>
             该怎么改：{d.hint}

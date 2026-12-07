@@ -27,6 +27,7 @@ import {
   Typography,
 } from "@mui/material";
 import BlockOutlined from "@mui/icons-material/BlockOutlined";
+import DeleteOutlineRounded from "@mui/icons-material/DeleteOutlineRounded";
 import ContentCopyOutlined from "@mui/icons-material/ContentCopyOutlined";
 import DriveFileMoveOutlined from "@mui/icons-material/DriveFileMoveOutlined";
 import AddRounded from "@mui/icons-material/AddRounded";
@@ -48,34 +49,31 @@ import { codeStatus as statuses } from "./codeStatus";
 import { FolderPanel } from "./FolderPanel";
 import { FilterBar } from "./FilterBar";
 import { parseFilter } from "./filter";
-import { CustomerPanel, type RecoverySelection } from "./CustomerPanel";
-import { LookupPanel } from "./LookupPanel";
-import { RecoveryPanel } from "./RecoveryPanel";
-import { StatsPanel } from "./StatsPanel";
-import { ManualPaymentPanel } from "./ManualPaymentPanel";
 import { SettingsPanel } from "./SettingsPanel";
-import { AdminSidebar, type AdminPage } from "./AdminSidebar";
+import { AdminMobileNav, AdminSidebar, type AdminPage } from "./AdminSidebar";
 import { Panel } from "./Panel";
 import { GiftNowPanel } from "./GiftNowPanel";
+import { PartnerPanel } from "./PartnerPanel";
+import { PartnerRecordsPanel } from "./PartnerRecordsPanel";
 
 type Code = AdminCode;
 
 // 每页的标题与说明，跟着侧栏走。
 const PAGE_META: Record<AdminPage, { title: string; hint: string }> = {
   codes: { title: "兑换码", hint: "生成兑换码、查看兑换状态和管理批次。" },
-  lookup: { title: "查询", hint: "按客户或按兑换码直接查到订单，无需按批次翻页。" },
   credentials: { title: "X 登录凭据", hint: "下单时代替你在 X 上操作，凭据失效会导致兑换失败。" },
   cards: { title: "支付卡", hint: "向 X 付款所用的卡池，下单时从可用卡中轮换选择。" },
   catalog: { title: "商品与价格", hint: "告诉系统卖哪种会员、什么价。金额必须与 X 实际收取的一致。" },
   outbounds: { title: "付款出站", hint: "下单与询价都走这里的出口。X 按出口所在国报价，要低价区就把出口放在那个国家。" },
   proxy: { title: "查询出口", hint: "仅用于向 X 查询账号资格，不影响下单与定价。" },
   gift: { title: "立即赠送", hint: "填接收账号和套餐时长，后台跑完整流程直到付款；失败时给出具体出错阶段。" },
-  ops: { title: "运维", hint: "付款节点状态、手动补单与统计概览。" },
+  partner: { title: "API 对接", hint: "对外开通接口的密钥、文档与调用记录；新商城凭站点地址加密钥即可接入。" },
+  "partner-records": { title: "开通记录", hint: "每笔成功开通的留档；默认只看成功，可切换状态对账。" },
 };
 type Listing = {
+  stats: AdminStats;
   folder: string;
   folders: Folder[];
-  stats: AdminStats;
   codes: Code[];
   page: number;
   has_more: boolean;
@@ -88,18 +86,14 @@ type Generated = {
   months: number;
   folder: string;
 };
-type Confirmation = { kind: "revoke"; code: Code } | null;
+type Confirmation = { kind: "revoke" | "delete"; code: Code } | null;
 // The restart dialog is its own dialog (not a Confirmation variant) because it
 // reports progress after the request is accepted: the service drops the
 // connection it is answering on, so the UI has to poll rather than just close.
 type RestartState = "confirm" | "pending" | null;
 function Admin() {
-  const [customerSelection, setCustomerSelection] = useState<{
-    id: string;
-    seq: number;
-  } | null>(null);
-  const [recoverySelection, setRecoverySelection] =
-    useState<RecoverySelection | null>(null);
+
+
   const [listing, setListing] = useState<Listing | null>(null);
   const [loading, setLoading] = useState(true);
   const [listError, setListError] = useState("");
@@ -138,7 +132,6 @@ function Admin() {
   const [batchError, setBatchError] = useState(false);
   const [countError, setCountError] = useState(false);
   const [focusTarget, setFocusTarget] = useState<"list" | null>(null);
-  const [statsSignal, setStatsSignal] = useState(0);
   // 侧栏分页：一页只干一件事，避免 9 个面板平铺成长长一条。
   const [page, setPage] = useState<AdminPage>("codes");
   const listSequence = useRef(0);
@@ -162,7 +155,6 @@ function Admin() {
           filterRef.current = data.folder;
           if (switchingFolder) setSelectedIDs([]);
           // The panel fetches on mount; only nudge it for later refreshes.
-          if (sequence > 1) setStatsSignal((value) => value + 1);
         }
       } catch (error) {
         if (sequence === listSequence.current)
@@ -225,12 +217,11 @@ function Admin() {
     if (reload) void refresh(0, "");
   }
 
-  // After any mutation, reload the current view and keep stats/lookup panels
-  // in sync (applyFilter does not touch statsSignal on its own; refresh does).
+  // After any mutation, reload the current view.
+  // in sync with the server after any mutation.
   function reloadCurrent() {
     if (activeFilter) {
       void applyFilter(activeFilter.source, true);
-      setStatsSignal((value) => value + 1);
     } else {
       void refresh(listing?.page ?? 0);
     }
@@ -350,12 +341,18 @@ function Admin() {
     }
   }
   async function confirm() {
-    if (confirmation?.kind !== "revoke" || mutation.current) return;
+    if (!confirmation || mutation.current) return;
+    const kind = confirmation.kind;
     mutation.current = true;
     setBusy(true);
     try {
-      await api("/api/admin/revoke", { id: confirmation.code.id });
-      setNotice({ text: "兑换码已停用。", error: false });
+      if (kind === "revoke") {
+        await api("/api/admin/revoke", { id: confirmation.code.id });
+        setNotice({ text: "兑换码已停用。", error: false });
+      } else {
+        await api("/api/admin/code/delete", { id: confirmation.code.id });
+        setNotice({ text: "未使用的兑换码已永久删除。", error: false });
+      }
       setSelectedIDs([]);
       setFocusTarget("list");
       setConfirmation(null);
@@ -424,30 +421,63 @@ function Admin() {
 
   return (
     <Shell admin>
-      <Box sx={{ display: "flex", gap: { xs: 2, md: 3 }, alignItems: "flex-start" }}>
-        {/* 桌面端固定侧栏；窄屏隐藏（侧栏自身负责 sticky 定位） */}
+      <Box sx={{ display: "flex", gap: { xs: 1.5, md: 3 }, alignItems: "flex-start" }}>
+        {/* 桌面端固定导航；移动端改用横向模块栏，避免导航消失。 */}
         <Box sx={{ display: { xs: "none", md: "block" } }}>
           <AdminSidebar page={page} onNavigate={setPage} footNote="凭据加密存于本机保险库" />
         </Box>
 
         <Box sx={{ flex: 1, minWidth: 0 }}>
-          {/* 当前页标题 + 全局状态 */}
+          {/* 页面身份、标题与全局控制统一成一条控制台页眉。 */}
           <Stack
-            direction={{ xs: "column", sm: "row" }}
+            direction={{ xs: "column", lg: "row" }}
             justifyContent="space-between"
-            alignItems={{ xs: "flex-start", sm: "center" }}
-            spacing={1.5}
-            sx={{ mb: 2.5 }}
+            alignItems={{ xs: "stretch", lg: "center" }}
+            spacing={{ xs: 1.5, lg: 2 }}
+            sx={{
+              mb: { xs: 1.75, sm: 2.5 },
+              pb: { xs: 1.75, sm: 2 },
+              borderBottom: 1,
+              borderColor: "outlineVariant",
+            }}
           >
-            <Box sx={{ minWidth: 0 }}>
-              <Typography variant="h1" component="h1">
-                {PAGE_META[page].title}
-              </Typography>
-              <Typography variant="body2" color="text.secondary" sx={{ mt: 0.25 }}>
-                {PAGE_META[page].hint}
-              </Typography>
+            <Box sx={{ minWidth: 0, display: "flex", gap: 1.5, alignItems: "stretch" }}>
+              <Box
+                aria-hidden="true"
+                sx={{
+                  width: 4,
+                  flexShrink: 0,
+                  borderRadius: 2,
+                  bgcolor: "primary.main",
+                }}
+              />
+              <Box sx={{ minWidth: 0 }}>
+                <Stack direction="row" alignItems="center" spacing={0.75} sx={{ mb: 0.35 }}>
+                  <Typography variant="overline" sx={{ color: "primary.main", lineHeight: 1.2 }}>
+                    XGIFT / OPERATOR
+                  </Typography>
+                  <Typography variant="caption" color="text.disabled" sx={{ fontVariantNumeric: "tabular-nums" }}>
+                    CONTROL DESK
+                  </Typography>
+                </Stack>
+                <Typography
+                  variant="h1"
+                  component="h1"
+                  sx={{ fontSize: { xs: "1.5rem", sm: "1.8rem" }, lineHeight: 1.12 }}
+                >
+                  {PAGE_META[page].title}
+                </Typography>
+                <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, maxWidth: 680 }}>
+                  {PAGE_META[page].hint}
+                </Typography>
+              </Box>
             </Box>
-            <Stack direction="row" alignItems="center" spacing={1} sx={{ flexShrink: 0 }}>
+            <Stack
+              direction="row"
+              alignItems="center"
+              spacing={1}
+              sx={{ flexShrink: 0, flexWrap: "wrap", justifyContent: { xs: "flex-start", lg: "flex-end" } }}
+            >
               <Tooltip title="重启后，只在启动时读取的设置（付款开关、付款出站）才会重新生效">
                 <Button
                   size="small"
@@ -490,45 +520,20 @@ function Admin() {
             </Stack>
           </Stack>
 
+          <Box sx={{ display: { xs: "block", md: "none" }, mb: { xs: 2, sm: 2.5 } }}>
+            <AdminMobileNav page={page} onNavigate={setPage} />
+          </Box>
+
           {/* 配置类页面：每个分区由左侧导航单独进入，同一组件按 section 渲染 */}
           {(page === "credentials" || page === "cards" || page === "catalog" || page === "outbounds" || page === "proxy") && (
             <SettingsPanel section={page} />
           )}
 
-          {page === "lookup" && (
-            <Box
-              sx={{
-                display: "grid",
-                gridTemplateColumns: { xs: "1fr", md: "minmax(0, 1fr) minmax(0, 1fr)" },
-                gap: 3,
-                alignItems: "stretch",
-              }}
-            >
-              <CustomerPanel
-                selected={customerSelection}
-                onPrepare={(id, mode) =>
-                  setRecoverySelection({ id, mode, seq: Date.now() })
-                }
-              />
-              <LookupPanel
-                disabled={busy || loading}
-                refreshSignal={statsSignal}
-                onCopy={(code) => void copyRow(code)}
-                onViewCustomer={(id) => setCustomerSelection({ id, seq: Date.now() })}
-                onRevoke={(code) => setConfirmation({ kind: "revoke", code })}
-              />
-            </Box>
-          )}
 
           {page === "gift" && <GiftNowPanel disabled={busy || loading} />}
+          {page === "partner" && <PartnerPanel />}
+          {page === "partner-records" && <PartnerRecordsPanel />}
 
-          {page === "ops" && (
-            <Box sx={{ display: "grid", gap: 3 }}>
-              <ManualPaymentPanel />
-              <RecoveryPanel selection={recoverySelection} />
-              <StatsPanel refreshSignal={statsSignal} />
-            </Box>
-          )}
 
           {page === "codes" && (
             <>
@@ -951,18 +956,6 @@ function Admin() {
                     {/* 操作列保持单行：按钮文案压到最短，文案含义靠 aria-label 补全，
                         否则窄屏下这一列会把整表撑到 800px 并让文字换行成三行。 */}
                     <Stack direction="row" spacing={0.75} sx={{ flexWrap: "nowrap" }}>
-                      <Button
-                        size="small"
-                        variant="outlined"
-                        disabled={busy || loading}
-                        aria-label={`查看尾号 ${code.hint} 的兑换码并补单`}
-                        onClick={() =>
-                          setCustomerSelection({ id: code.id, seq: Date.now() })
-                        }
-                        sx={{ whiteSpace: "nowrap", flexShrink: 0 }}
-                      >
-                        补单
-                      </Button>
                       <Tooltip
                         describeChild
                         title={
@@ -989,6 +982,18 @@ function Admin() {
                           </IconButton>
                         </span>
                       </Tooltip>
+                      {(code.status === "active" || code.status === "revoked") && !code.username && (
+                        <Tooltip describeChild title="删除未使用兑换码">
+                          <span>
+                            <IconButton color="error" disabled={busy || loading || !!listError}
+                              aria-label={`删除尾号 ${code.hint} 的兑换码`}
+                              onClick={() => setConfirmation({ kind: "delete", code })}
+                              sx={{ border: 1, borderColor: "divider", width: 40, height: 40 }}>
+                              <DeleteOutlineRounded fontSize="small" />
+                            </IconButton>
+                          </span>
+                        </Tooltip>
+                      )}
                       {code.status === "active" && (
                         <Tooltip describeChild title="停用兑换码">
                           <span>
@@ -1188,10 +1193,10 @@ function Admin() {
         maxWidth="xs"
         fullWidth
       >
-        <DialogTitle id="admin-dialog-title">停用这枚兑换码？</DialogTitle>
+        <DialogTitle id="admin-dialog-title">{confirmation?.kind === "delete" ? "永久删除这枚兑换码？" : "停用这枚兑换码？"}</DialogTitle>
         <DialogContent>
           <DialogContentText id="admin-dialog-description">
-            {`尾号 ${confirmation?.code.hint ?? ""} 的兑换码将无法使用。此操作不可撤销。`}
+            {confirmation?.kind === "delete" ? `尾号 ${confirmation.code.hint} 的未使用兑换码将从数据库和保险库中永久删除，无法恢复。` : `尾号 ${confirmation?.code.hint ?? ""} 的兑换码将无法使用。此操作不可撤销。`}
           </DialogContentText>
         </DialogContent>
         <DialogActions sx={{ p: 2 }}>
@@ -1208,7 +1213,7 @@ function Admin() {
             disabled={busy}
             onClick={() => void confirm()}
           >
-            {busy ? "正在处理…" : "确认停用"}
+            {busy ? "正在处理…" : confirmation?.kind === "delete" ? "永久删除" : "确认停用"}
           </Button>
         </DialogActions>
       </Dialog>

@@ -1,8 +1,6 @@
 import { useState, type ReactElement } from "react";
-import { Box, Divider, List, ListItemButton, ListItemIcon, ListItemText, Tooltip, Typography } from "@mui/material";
+import { Box, Divider, List, ListItemButton, ListItemIcon, ListItemText, Tab, Tabs, Tooltip, Typography } from "@mui/material";
 import ConfirmationNumberOutlined from "@mui/icons-material/ConfirmationNumberOutlined";
-import SearchOutlined from "@mui/icons-material/SearchOutlined";
-import BuildOutlined from "@mui/icons-material/BuildOutlined";
 import SendOutlined from "@mui/icons-material/SendOutlined";
 import MenuOpenOutlined from "@mui/icons-material/MenuOpenOutlined";
 import MenuOutlined from "@mui/icons-material/MenuOutlined";
@@ -11,6 +9,8 @@ import CreditCardOutlined from "@mui/icons-material/CreditCardOutlined";
 import PaymentsOutlined from "@mui/icons-material/PaymentsOutlined";
 import SettingsEthernetOutlined from "@mui/icons-material/SettingsEthernetOutlined";
 import CloudOutlined from "@mui/icons-material/CloudOutlined";
+import VpnKeyOutlined from "@mui/icons-material/VpnKeyOutlined";
+import FactCheckOutlined from "@mui/icons-material/FactCheckOutlined";
 import { radius } from "./theme/tokens";
 
 // 导航按用途分三组：
@@ -21,14 +21,14 @@ import { radius } from "./theme/tokens";
 // 而且看不出"到底还有哪些没填"。
 export type AdminPage =
   | "codes"
-  | "lookup"
   | "credentials"
   | "cards"
   | "catalog"
   | "outbounds"
   | "proxy"
   | "gift"
-  | "ops";
+  | "partner"
+  | "partner-records"
 
 type NavItem = { key: AdminPage; label: string; hint: string; icon: ReactElement };
 type NavGroup = { title?: string; items: NavItem[] };
@@ -37,7 +37,6 @@ const GROUPS: NavGroup[] = [
   {
     items: [
       { key: "codes", label: "兑换码", hint: "生成与查看兑换码、管理批次", icon: <ConfirmationNumberOutlined /> },
-      { key: "lookup", label: "查询", hint: "按客户或按兑换码查订单", icon: <SearchOutlined /> },
     ],
   },
   {
@@ -52,13 +51,9 @@ const GROUPS: NavGroup[] = [
   },
   {
     items: [
+      { key: "partner", label: "API 对接", hint: "对外开放的开通接口：密钥、文档与调用记录", icon: <VpnKeyOutlined /> },
+      { key: "partner-records", label: "开通记录", hint: "每笔成功开通的留档，后台手动赠送与商城 API 同账查询", icon: <FactCheckOutlined /> },
       { key: "gift", label: "立即赠送", hint: "填账号直接赠送并付款", icon: <SendOutlined /> },
-    ],
-  },
-  {
-    title: "运维",
-    items: [
-      { key: "ops", label: "运维", hint: "补单、统计与手动付款链接", icon: <BuildOutlined /> },
     ],
   },
 ];
@@ -276,6 +271,71 @@ export function AdminSidebar({
           </Box>
         </>
       )}
+    </Box>
+  );
+}
+
+// Phone/tablet navigation. The fixed desktop rail is intentionally hidden below
+// md; this compact horizontal navigator keeps every admin section reachable.
+export function AdminMobileNav({
+  page,
+  onNavigate,
+}: {
+  page: AdminPage;
+  onNavigate: (page: AdminPage) => void;
+}) {
+  const items = GROUPS.flatMap((group) => group.items);
+  return (
+    <Box
+      component="nav"
+      aria-label="管理后台功能导航"
+      sx={{
+        bgcolor: "background.paper",
+        border: 1,
+        borderColor: "outlineVariant",
+        borderRadius: `${radius.panel}px`,
+        overflow: "hidden",
+        boxShadow: "0 1px 2px rgba(16,24,38,.04)",
+      }}
+    >
+      <Tabs
+        value={page}
+        onChange={(_, value: AdminPage) => onNavigate(value)}
+        variant="scrollable"
+        scrollButtons="auto"
+        allowScrollButtonsMobile
+        aria-label="选择管理模块"
+        sx={{
+          minHeight: 48,
+          px: 0.75,
+          "& .MuiTabs-indicator": { height: 3, borderRadius: "3px 3px 0 0" },
+          "& .MuiTabs-scrollButtons": { width: 34, color: "text.secondary" },
+        }}
+      >
+        {items.map((item) => (
+          <Tab
+            key={item.key}
+            value={item.key}
+            label={item.label}
+            icon={item.icon}
+            iconPosition="start"
+            aria-label={`${item.label}：${item.hint}`}
+            sx={{
+              minWidth: "auto",
+              minHeight: 48,
+              px: { xs: 1.25, sm: 1.75 },
+              py: 0.75,
+              borderRadius: `${radius.chip}px`,
+              textTransform: "none",
+              fontSize: 13,
+              fontWeight: 600,
+              color: "text.secondary",
+              "&.Mui-selected": { color: "primary.main" },
+              "& .MuiTab-icon": { fontSize: 17, mb: "0 !important", mr: 0.75 },
+            }}
+          />
+        ))}
+      </Tabs>
     </Box>
   );
 }

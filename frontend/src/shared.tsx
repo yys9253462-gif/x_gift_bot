@@ -1,4 +1,4 @@
-import { Component, type ReactNode } from "react";
+import { Component, type ReactNode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { CacheProvider } from "@emotion/react";
 import createCache from "@emotion/cache";
@@ -118,6 +118,12 @@ export function Shell({
   maxWidth?: number;
   children: ReactNode;
 }) {
+  useEffect(() => {
+    if (!admin) return;
+    document.body.classList.add("xgift-admin");
+    return () => document.body.classList.remove("xgift-admin");
+  }, [admin]);
+
   return (
     <>
       <Link

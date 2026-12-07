@@ -78,6 +78,12 @@ export const theme = createTheme({
           minWidth: 320,
           overflowWrap: "anywhere",
           bgcolor: "background.default",
+          "&.xgift-admin": {
+            // Low-contrast instrument-grid canvas, scoped to the operator UI.
+            backgroundImage: `radial-gradient(70rem 34rem at 8% -12%, color-mix(in srgb, ${theme.vars.palette.primary.main} 5%, transparent), transparent 68%), linear-gradient(90deg, color-mix(in srgb, ${theme.vars.palette.outlineVariant} 22%, transparent) 1px, transparent 1px), linear-gradient(color-mix(in srgb, ${theme.vars.palette.outlineVariant} 22%, transparent) 1px, transparent 1px)`,
+            backgroundSize: "auto, 28px 28px, 28px 28px",
+            backgroundAttachment: "fixed",
+          },
           WebkitFontSmoothing: "antialiased",
         },
         // 焦点可见性兜底。
@@ -430,7 +436,7 @@ export const theme = createTheme({
           paddingBlock: 11,
           paddingInline: 16,
         }),
-        body: { fontSize: "0.875rem" },
+        body: { fontSize: "0.875rem", fontVariantNumeric: "tabular-nums" },
         paddingCheckbox: { paddingInline: 8 },
       },
     },

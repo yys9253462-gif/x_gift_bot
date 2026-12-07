@@ -332,10 +332,13 @@ func Run(ctx context.Context) error {
 	mux.HandleFunc("GET /api/admin/recovery", s.admin(s.recoveryStatus))
 	mux.HandleFunc("POST /api/admin/recovery/preview", s.admin(s.recoveryPreview))
 	mux.HandleFunc("POST /api/admin/recovery/start", s.admin(s.recoveryStart))
+	mux.HandleFunc("POST /api/admin/code/delete", s.admin(s.deleteCode))
 	// 立即赠送：填账号和时长，后台跑完整链路直到付款。
 	mux.HandleFunc("GET /api/admin/gift/plans", s.admin(s.giftPlans))
 	mux.HandleFunc("GET /api/admin/gift/tasks", s.admin(s.giftTasksList))
 	mux.HandleFunc("POST /api/admin/gift", s.admin(s.giftNow))
+	// 一键重置某个接收方名下卡死的失败订单，让「立即赠送」可以重新发起。
+	mux.HandleFunc("POST /api/admin/gift/reset", s.admin(s.giftReset))
 	mux.HandleFunc("GET /api/admin/gift/{id}", s.admin(s.giftTask))
 	mux.HandleFunc("POST /api/admin/recovery/stop", s.admin(s.recoveryStop))
 	mux.HandleFunc("POST /api/admin/codes", s.admin(s.generate))
@@ -351,6 +354,8 @@ func Run(ctx context.Context) error {
 	mux.HandleFunc("POST /api/admin/settings/credentials", s.admin(s.saveCredentials))
 	mux.HandleFunc("POST /api/admin/settings/credentials/remove", s.admin(s.removeCredentials))
 	mux.HandleFunc("GET /api/admin/settings/partner", s.admin(s.partnerKeyStatus))
+	mux.HandleFunc("GET /api/admin/partner/overview", s.admin(s.partnerOverview))
+	mux.HandleFunc("GET /api/admin/partner/records", s.admin(s.partnerRecords))
 	mux.HandleFunc("POST /api/admin/settings/partner", s.admin(s.setPartnerKey))
 	mux.HandleFunc("POST /api/admin/settings/partner/rotate", s.admin(s.rotatePartnerKey))
 	mux.HandleFunc("POST /api/admin/settings/cards", s.admin(s.addCards))
@@ -365,6 +370,7 @@ func Run(ctx context.Context) error {
 	mux.HandleFunc("POST /api/admin/settings/outbounds/probe", s.admin(s.probeOutboundNode))
 	mux.HandleFunc("POST /api/admin/settings/outbounds/delete", s.admin(s.deleteOutboundNode))
 	mux.HandleFunc("POST /api/admin/settings/outbounds/pin", s.admin(s.pinOutboundNode))
+	mux.HandleFunc("POST /api/admin/settings/outbounds/import-subscription", s.admin(s.importOutboundSubscription))
 	// Boot-time settings (payments availability, the embedded proxy) only apply
 	// on a fresh process, so the admin page needs a way to recycle the service
 	// without shell access. Admin-authenticated on purpose: it is the same

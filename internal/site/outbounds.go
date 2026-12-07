@@ -129,6 +129,9 @@ func buildOutbound(n outboundNodeForm) (map[string]any, error) {
 		obj["uuid"] = uuid
 		obj["security"] = "auto"
 		obj["alter_id"] = 0
+		if n.TLS || strings.TrimSpace(n.SNI) != "" {
+			obj["tls"] = map[string]any{"enabled": n.TLS || strings.TrimSpace(n.SNI) != "", "server_name": strings.TrimSpace(n.SNI)}
+		}
 	case "vless":
 		uuid := strings.TrimSpace(n.UUID)
 		if !outboundUUIDPattern.MatchString(uuid) {

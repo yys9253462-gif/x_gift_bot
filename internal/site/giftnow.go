@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"regexp"
@@ -40,6 +41,9 @@ type giftStage struct {
 	Error    string `json:"error,omitempty"`
 	Category string `json:"category,omitempty"`
 	Hint     string `json:"hint,omitempty"`
+	// CheckoutURL: 需要人工完成 3DS/银行验证时，直接把当次订单的 Stripe
+	// 付款链接给出来，运营不用再去 vault 或 Stripe 后台翻记录。
+	CheckoutURL string `json:"checkout_url,omitempty"`
 }
 
 // giftTask 是一次赠送任务的完整状态。存在内存里而不是 vault：
@@ -65,6 +69,9 @@ type giftTask struct {
 	// Message 是成功时的结论；Diagnosis 才是失败时的归因。
 	Message   string         `json:"message,omitempty"`
 	Diagnosis *giftDiagnosis `json:"diagnosis,omitempty"`
+	// CheckoutURL 同 giftStage.CheckoutURL：失败但订单仍 open（典型为
+	// requires_action / 3DS）时，运营点开链接即可继续，不用猜去哪找。
+	CheckoutURL string `json:"checkout_url,omitempty"`
 }
 
 var (
@@ -406,6 +413,21 @@ func giftSucceed(task *giftTask, rec *checkout.Record, s *server) {
 		t.Stage = st
 		t.Message = fmt.Sprintf("已付款：%s %d 个月，接收方 @%s（%s），尾号 %s。",
 			rec.Currency, rec.Months, rec.Username, rec.RecipientID, t.Card4)
+		// 落库（闭包内：t 上已有 Card4 等展示字段）。giftTask 本身只在
+		// 内存里，重启即丢；成功记录必须可查，所以并进 partner_provisions
+		// 账本，order_id 用 gift- 前缀标明来源是后台手动赠送，与商城
+		// API 订单区分。
+		if s.db != nil {
+			msg := fmt.Sprintf("后台手动赠送 · %s %d 个月 · 接收方 @%s · 尾号 %s · 会话 %s",
+				rec.Currency, rec.Months, rec.Username, t.Card4, rec.SessionID)
+			now := time.Now().Unix()
+			if _, e := s.db.Exec(`INSERT OR IGNORE INTO partner_provisions
+				(order_id,username,months,status,message,progress,created,updated)
+				VALUES(?,?,?,'succeeded',?,100,?,?)`,
+				"gift-"+task.ID, rec.Username, rec.Months, msg, now, now); e != nil {
+				log.Printf("gift ledger write failed: task=%s: %v", task.ID, e)
+			}
+		}
 	})
 }
 
@@ -435,6 +457,21 @@ func giftFail(t *giftTask, d *giftDiagnosis, rec *checkout.Record) {
 		// 有付款证据就必须原样告诉运营：可能已经扣款，不能只看"失败"。
 		if rec != nil && (rec.SubmittedAt != 0 || rec.PaymentMethod != "" || rec.SessionID != "") {
 			x.Stage.Hint = "注意：这单已产生付款证据（session " + rec.SessionID + "），请先核实 Stripe 后台是否已扣款，再决定是否重试。"
+			// 订单仍 open（典型 requires_action / 3DS 待持卡人验证）时，直接把
+			// Stripe 付款链接贴到 stage 与 task 上：运营点开就能继续完成银行
+			// 验证，不用再去 vault 或 Stripe 后台翻记录。
+			if rec.URL != "" && rec.Status != "succeeded" {
+				x.Stage.CheckoutURL = rec.URL
+				x.CheckoutURL = rec.URL
+				if d.Category == "payment_action_required" || strings.Contains(d.Detail, "bank authentication") {
+					x.Stage.Message = "付款已提交，等待持卡人完成银行 3DS 验证"
+					// URL 直接拼进文本：当前线上前端 bundle 还没有 checkout_url 的
+					// 按钮渲染，纯文本至少保证运营能看见、能复制。新 bundle 部署后
+					// 这段由按钮替代，文本保留作为兜底。
+					x.Stage.Hint = "请打开下面的 Stripe 付款链接，按银行提示完成 3DS 验证（短信验证码 / 银行 App 确认）。" +
+						"完成后回到本页等待系统核对结果，切勿重复发起赠送；验证失败或链接过期后再重试。\n付款链接：" + rec.URL
+				}
+			}
 		}
 	})
 }
@@ -522,12 +559,16 @@ func giftDiagnose(err error, percent int, stage string) *giftDiagnosis {
 		d.Detail = redactSecrets(err.Error())
 		d.Hint = "订单本身有效，是卡被拒了。后台「支付卡」里移除或替换这张卡；" +
 			"重试前先用客户查询确认原订单状态，避免重复扣款。"
-	case errors.Is(err, checkout.ErrPaymentActionRequired):
+	// Stripe 3DS / 银行强验证。这条路径的 error 是 checkout.go 里的裸
+	// errors.New("bank authentication is required; use this existing checkout")，
+	// 并不包 ErrPaymentActionRequired，所以必须按文本识别，否则落进
+	// default 只显示"未归类"，运营完全不知道要人去完成 3DS。
+	case strings.Contains(err.Error(), "bank authentication is required"),
+		errors.Is(err, checkout.ErrPaymentActionRequired):
 		d.Category = "payment_action_required"
-		d.Summary = "付款需要额外验证（3DS / 银行验证），无法自动完成"
+		d.Summary = "付款需要银行 3DS 验证，等待人工完成"
 		d.Detail = redactSecrets(err.Error())
-		d.Hint = "这类订单不能无人值守付款。需要人工在 Stripe 完成验证，" +
-			"或改用不需要 3DS 的卡。注意订单可能已占用一次额度。"
+		d.Hint = "Stripe 已建好付款会话，但银行要求强验证（3DS2）。打开下面任务卡片里的「完成银行验证」链接，按银行提示完成验证即可，无需重新发起赠送。完成后系统会自动核对结果。"
 	case errors.Is(err, checkout.ErrNoUsableCard):
 		d.Category = "no_usable_card"
 		d.Summary = "卡池里没有可用的卡"
@@ -547,4 +588,55 @@ func giftDiagnose(err error, percent int, stage string) *giftDiagnosis {
 		}
 	}
 	return d
+}
+
+// POST /api/admin/gift/reset —— 一键重置卡死的失败订单。
+//
+// 为什么需要：失败一次后，接收方的 checkout 记录会卡在 creating 等状态，
+// 再次点「发起赠送」只会得到 "creation retry budget is unavailable or
+// exhausted"，运营在面板上没有任何出口，只能改数据库。这个按钮就是出口。
+//
+// 安全分两层：
+//   - 真正的清理规则在 checkout.ResetFailedGift——只清「不含任何付款证据」
+//     的记录；requires_action 的 3DS 挂起单、已提交、已成功的订单一律保留
+//     并回报原因，绝不清出重复扣款空间；
+//   - handler 只做并发保护：该账号还有任务在跑时拒绝重置，避免下单与清记录
+//     并发。
+func (s *server) giftReset(w http.ResponseWriter, r *http.Request) {
+	var q struct {
+		Username string `json:"username"`
+	}
+	if !decode(w, r, &q) {
+		return
+	}
+	q.Username = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(q.Username), "@"))
+	if !usernamePattern.MatchString(q.Username) {
+		message(w, 400, "请填写正确的 X 用户名（不含 @，最多 15 个字母数字下划线）。")
+		return
+	}
+	giftMu.Lock()
+	for _, t := range giftTasks {
+		if t.Username == q.Username && (t.State == "running" || t.State == "queued") {
+			giftMu.Unlock()
+			reply(w, 409, map[string]any{"message": "该账号有赠送任务正在进行，请等它结束后再重置。"})
+			return
+		}
+	}
+	giftMu.Unlock()
+
+	cleared, kept, err := checkout.ResetFailedGift(s.vault, q.Username)
+	if err != nil {
+		message(w, 400, err.Error())
+		return
+	}
+	resp := map[string]any{"cleared": cleared, "kept": kept}
+	switch {
+	case cleared == 0 && len(kept) == 0:
+		resp["message"] = "没有找到卡死的订单记录，可以直接重新发起赠送。"
+	case cleared == 0:
+		resp["message"] = "没有可重置的记录；被保留的记录含付款证据，请先完成或等待其作废。"
+	default:
+		resp["message"] = fmt.Sprintf("已重置 %d 条失败订单，可以重新发起赠送。", cleared)
+	}
+	reply(w, 200, resp)
 }

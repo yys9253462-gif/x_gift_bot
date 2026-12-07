@@ -23,6 +23,7 @@ import NetworkCheckRounded from "@mui/icons-material/NetworkCheckRounded";
 import { adminApi } from "./adminApi";
 import { Panel } from "./Panel";
 import { parseCookies } from "./cookies";
+import { parseOutboundURIs, type ImportedOutbound } from "./outboundImport";
 
 // 每个设置分区一张独立卡片：原来四块挤在一个大卡片里，
 // 只有一行小字标题分隔，长页面滚下来容易串行、也容易漏点保存。
@@ -114,6 +115,7 @@ type OutboundNode = {
   network?: string;
   ws_path?: string;
   tls?: boolean;
+  raw?: string;
 };
 
 // 已保存的出站节点。id 是内容指纹，不是 tag —— tag 可以重复，
@@ -255,6 +257,9 @@ export function SettingsPanel({ section }: { section: SettingsSection }) {
   // 付款出站
   const [outbounds, setOutbounds] = useState<OutboundStatus | null>(null);
   const [nodes, setNodes] = useState<OutboundNode[]>([]);
+  const [importText, setImportText] = useState("");
+  const [importBusy, setImportBusy] = useState(false);
+  const [importNote, setImportNote] = useState("");
   const [rawJSON, setRawJSON] = useState("");
   const [useRaw, setUseRaw] = useState(false);
   const [outboundError, setOutboundError] = useState("");
@@ -333,6 +338,50 @@ export function SettingsPanel({ section }: { section: SettingsSection }) {
     } catch (e) {
       setOutboundError((e as Error).message);
     } finally {
+      setBusy(false);
+      submitting.current = false;
+    }
+  }
+
+  async function importOutboundText(mode: "uris" | "socks" | "subscription") {
+    if (importBusy || submitting.current) return;
+    submitting.current = true;
+    setImportBusy(true);
+    setBusy(true);
+    setImportNote("");
+    setOutboundError("");
+    try {
+      let content = importText.trim();
+      if (mode === "subscription") {
+        if (!/^https?:\/\//i.test(content) || /\s/.test(content)) {
+          throw new Error("请粘贴单个 HTTP(S) 订阅链接。");
+        }
+        const result = await adminApi<{ content: string }>("/api/admin/settings/outbounds/import-subscription", { url: content });
+        content = result.content;
+      }
+      const imported = parseOutboundURIs(content);
+      if (mode === "socks" && imported.some((node) => node.type !== "socks")) {
+        throw new Error("一键导入 SOCKS5 只接受 socks5:// 或 socks:// URI。");
+      }
+      const occupied = new Set(nodes.map((node) => node.tag));
+      const additions: OutboundNode[] = imported.map((node: ImportedOutbound, index) => {
+        const base = node.tag || `proxy-${index + 1}`;
+        let tag = base;
+        let suffix = 2;
+        while (occupied.has(tag)) tag = `${base.slice(0, 60)}-${suffix++}`;
+        occupied.add(tag);
+        return { ...node, tag };
+      });
+      if (nodes.length + additions.length > 128) {
+        throw new Error(`最多 128 个节点；当前 ${nodes.length} 个，本次解析出 ${additions.length} 个。`);
+      }
+      setNodes([...nodes, ...additions]);
+      setUseRaw(false);
+      setImportNote(`已导入 ${additions.length} 个节点到待保存列表；检查后点击「保存出站节点」生效。`);
+    } catch (e) {
+      setOutboundError((e as Error).message);
+    } finally {
+      setImportBusy(false);
       setBusy(false);
       submitting.current = false;
     }
@@ -786,8 +835,35 @@ export function SettingsPanel({ section }: { section: SettingsSection }) {
 
           {outboundError && <Alert severity="error">{outboundError}</Alert>}
 
+          <Box sx={{ p: 2, border: 1, borderColor: "divider", borderRadius: 2 }}>
+            <Typography variant="subtitle2" component="h3" sx={{ mb: 1 }}>快速导入代理</Typography>
+            <TextField
+              label="代理 URI、订阅内容或订阅链接"
+              value={importText}
+              onChange={(e) => setImportText(e.target.value)}
+              multiline
+              minRows={2}
+              maxRows={8}
+              disabled={busy || importBusy}
+              placeholder={"每行一个代理 URI，例如：\nsocks5://USER:PASS@HOST:1080#se-socks\nvless://UUID@HOST:443?security=tls&sni=example.com#节点名\n也可以粘贴订阅返回内容，或在下方使用订阅链接导入。"}
+              helperText="支持 SOCKS5、HTTP(S)、SS、VMess、VLESS、Trojan、Hysteria2、AnyTLS URI；订阅通常一条链接或一段 URI 列表。"
+              slotProps={{ htmlInput: { spellCheck: false } }}
+            />
+            {importNote && <Alert severity="success" sx={{ mt: 1 }}>{importNote}</Alert>}
+            <Stack direction={{ xs: "column", sm: "row" }} spacing={1} sx={{ mt: 1.5 }}>
+              <Button variant="outlined" disabled={busy || importBusy || !importText.trim()} onClick={() => void importOutboundText("uris")}>
+                解析 URI 并加入
+              </Button>
+              <Button variant="outlined" disabled={busy || importBusy || !importText.trim()} onClick={() => void importOutboundText("socks")}>
+                一键导入 SOCKS5
+              </Button>
+              <Button variant="outlined" disabled={busy || importBusy || !importText.trim()} onClick={() => void importOutboundText("subscription")}>
+                {importBusy ? "正在读取订阅…" : "读取订阅并导入"}
+              </Button>
+            </Stack>
+          </Box>
           <FormControlLabel
-            control={<Checkbox checked={useRaw} disabled={busy} onChange={(e) => setUseRaw(e.target.checked)} />}
+            control={<Checkbox checked={useRaw} disabled={busy || importBusy} onChange={(e) => setUseRaw(e.target.checked)} />}
             label="改用原始 JSON（anytls / hysteria2 / 带 transport 的复杂节点）"
           />
 
@@ -814,6 +890,11 @@ export function SettingsPanel({ section }: { section: SettingsSection }) {
                     </Button>
                   </Stack>
                   <Stack spacing={2}>
+                    {n.raw && (
+                      <Alert severity="info">
+                        此 URI 含高级安全参数，已原样保留；保存时将按导入配置生效。若需改参数，请调整 URI 后重新导入。
+                      </Alert>
+                    )}
                     <Grid cols={2}>
                       <TextField
                         select
