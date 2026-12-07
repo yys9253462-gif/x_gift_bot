@@ -63,8 +63,7 @@ func main() {
 		fmt.Printf("下单失败(%.1fs)\n", time.Since(start).Seconds())
 		fmt.Println("  错误:", err)
 		if r != nil {
-			fmt.Printf("  订单状态: status=%s attempts=%d session=%q payment=%q submitted=%d\n",
-				r.Status, r.CreationAttempts, r.SessionID, r.PaymentMethod, r.SubmittedAt)
+			fmt.Println(formatOrderFailure(r))
 		}
 		switch {
 		case errors.Is(err, checkout.ErrGiftNotAuthorised):
@@ -88,4 +87,15 @@ func main() {
 	} else {
 		fmt.Printf("\n=> 当前状态 %s，未成功。\n", r.Status)
 	}
+}
+
+// formatOrderFailure 汇总失败订单的关键状态，便于人工核对恢复与替换次数。
+func formatOrderFailure(r *checkout.Record) string {
+	if r == nil {
+		return "  订单状态: <无记录>"
+	}
+	return fmt.Sprintf(
+		"  订单状态: status=%s recovery_attempts=%d replacements=%d session=%q payment=%q submitted=%d",
+		r.Status, r.RecoveryAttempts, r.ReplacementCount, r.SessionID, r.PaymentMethod, r.SubmittedAt,
+	)
 }

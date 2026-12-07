@@ -1,19 +1,8 @@
-// Command unfreeze unblocks a single order frozen in the "creating" state.
+// Command unfreeze 解除处于 "creating" 状态且无付款证据订单的阻塞标记。
 //
-// An order is frozen when CreationAttempts was persisted but the retry permit
-// (CreationRetryable) was not: that happens when the process dies while
-// x.create is in flight, because the permit is only written back when x.create
-// returns a temporary error. checkout.go then refuses every future attempt.
-//
-// A second, different freeze appears once the budget is spent. code 37 is a
-// permanent account-side refusal, not a temporary error, so it never writes the
-// permit back yet still consumes one attempt per try. Three probes of the same
-// answer leave the order unable to run again even after the operator fixes the
-// account. --reset-budget clears the counter for that case.
-//
-// This tool flips those flags and nothing else. It refuses to touch an order
-// that shows any payment evidence, so it can never authorise a second charge on
-// a session that was already submitted.
+// 当前主干已移除旧版 CreationAttempts / CreationRetryable 永久冻结字段，
+// 但历史记录或异常中断仍可能残留 LinkBlocked / ManualRecovery / RecoveryAttempts 等状态。
+// 本工具严格校验不含任何付款证据后，才允许清除阻塞标记或重置恢复计数，防止重复扣款。
 package main
 
 import (
@@ -26,6 +15,67 @@ import (
 	"xgift/internal/vault"
 	"xgift/internal/vaultpath"
 )
+
+const maxRecoveryBudget = 3
+
+// hasPaymentEvidence 判断订单是否已包含任意付款证据；命中即严禁解冻，防止重复扣款。
+func hasPaymentEvidence(r *checkout.Record) bool {
+	if r == nil {
+		return true
+	}
+	return r.SessionID != "" || r.URL != "" || r.PaymentMethod != "" ||
+		r.ConfirmParameters != "" || r.ConfirmKey != "" ||
+		r.SubmittedAt != 0 || r.PreflightSaved
+}
+
+// unfreezeRecord 校验并解除未付款 creating 订单的阻塞状态，返回是否有字段被修改。
+func unfreezeRecord(r *checkout.Record, resetBudget bool) (bool, string, error) {
+	if r == nil {
+		return false, "", errors.New("拒绝: 订单记录为空")
+	}
+	if r.Status != "creating" {
+		return false, "", errors.New("拒绝: 该订单不在 creating 状态")
+	}
+	if hasPaymentEvidence(r) {
+		return false, "", errors.New("拒绝: 订单含付款证据，解冻可能导致重复扣款")
+	}
+	if r.RecoveryAttempts >= maxRecoveryBudget && !resetBudget {
+		return false, "", errors.New("拒绝: 恢复重试预算已耗尽（如确认要重新尝试，加 --reset-budget）")
+	}
+
+	hasBlock := r.LinkBlocked || r.ManualRecovery || r.RecoveryAttempts > 0 || r.ReplacementCount > 0 || r.LastError != nil
+	if !hasBlock && !resetBudget {
+		return false, "该订单未被阻塞（当前主干已移除旧版创建冻结限制），无需处理", nil
+	}
+
+	changed := false
+	if r.LinkBlocked {
+		r.LinkBlocked = false
+		changed = true
+	}
+	if r.ManualRecovery {
+		r.ManualRecovery = false
+		changed = true
+	}
+	if resetBudget {
+		if r.RecoveryAttempts != 0 {
+			r.RecoveryAttempts = 0
+			changed = true
+		}
+		if r.ReplacementCount != 0 {
+			r.ReplacementCount = 0
+			changed = true
+		}
+		if r.LastError != nil {
+			r.LastError = nil
+			changed = true
+		}
+	}
+	if !changed {
+		return false, "订单阻塞状态未发生变化（如需清空恢复/替换计数，请加 --reset-budget）", nil
+	}
+	return true, "已清除阻塞状态，可以重新提交补单。", nil
+}
 
 func main() {
 	resetBudget := false
@@ -66,36 +116,19 @@ func main() {
 	}
 	clear(raw)
 
-	fmt.Printf("改前: status=%s attempts=%d retryable=%v session=%q url=%q\n",
-		r.Status, r.CreationAttempts, r.CreationRetryable, r.SessionID, r.URL)
+	fmt.Printf("改前: status=%s recovery_attempts=%d replacements=%d link_blocked=%v manual_recovery=%v session=%q url=%q\n",
+		r.Status, r.RecoveryAttempts, r.ReplacementCount, r.LinkBlocked, r.ManualRecovery, r.SessionID, r.URL)
 
-	if r.Status != "creating" {
-		fmt.Fprintln(os.Stderr, "拒绝: 该订单不在 creating 状态")
+	changed, msg, err := unfreezeRecord(&r, resetBudget)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	// Never unfreeze an order that carries payment evidence: unfreezing such an
-	// order could let a session that was already submitted be charged again.
-	if r.SessionID != "" || r.URL != "" || r.PaymentMethod != "" ||
-		r.ConfirmParameters != "" || r.ConfirmKey != "" || r.SubmittedAt != 0 || r.PreflightSaved {
-		fmt.Fprintln(os.Stderr, "拒绝: 订单含付款证据，解冻可能导致重复扣款")
-		os.Exit(1)
-	}
-	if r.CreationAttempts >= 3 && !resetBudget {
-		fmt.Fprintln(os.Stderr, "拒绝: 重试预算已耗尽（如确认要重新尝试，加 --reset-budget）")
-		os.Exit(1)
-	}
-	if r.CreationRetryable && !resetBudget {
-		fmt.Fprintln(os.Stderr, "该订单未被冻结，无需处理")
+	if !changed {
+		fmt.Fprintln(os.Stderr, msg)
 		os.Exit(0)
 	}
 
-	if resetBudget {
-		// Reset to 1, not 0: checkout.go requires CreationAttempts >= 1 as proof
-		// that an attempt was actually reserved. Zero trips the same guard.
-		fmt.Printf("重置重试预算: %d -> 1\n", r.CreationAttempts)
-		r.CreationAttempts = 1
-	}
-	r.CreationRetryable = true
 	b, err := json.Marshal(&r)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "序列化失败:", err)
@@ -106,6 +139,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "写回失败:", err)
 		os.Exit(1)
 	}
-	fmt.Printf("改后: status=%s attempts=%d retryable=%v\n", r.Status, r.CreationAttempts, r.CreationRetryable)
-	fmt.Println("已解冻，可以重新提交补单。")
+	fmt.Printf("改后: status=%s recovery_attempts=%d replacements=%d link_blocked=%v manual_recovery=%v\n",
+		r.Status, r.RecoveryAttempts, r.ReplacementCount, r.LinkBlocked, r.ManualRecovery)
+	fmt.Println(msg)
 }

@@ -21,6 +21,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -58,19 +59,12 @@ func main() {
 	}
 	clear(raw)
 
-	fmt.Printf("订单: user=@%s status=%s attempts=%d months=%d\n",
-		r.Username, r.Status, r.CreationAttempts, r.Months)
+	fmt.Println(formatOrderSummary(&r))
 	fmt.Printf("付款证据: session=%q url=%q payment=%q submitted=%d\n",
 		r.SessionID, r.URL, r.PaymentMethod, r.SubmittedAt)
 
-	// Never void an order that reached the payment provider.
-	if r.SessionID != "" || r.URL != "" || r.PaymentMethod != "" ||
-		r.ConfirmParameters != "" || r.ConfirmKey != "" || r.SubmittedAt != 0 || r.PreflightSaved {
-		fmt.Fprintln(os.Stderr, "拒绝: 订单含付款证据，作废可能造成重复扣款或漏记")
-		os.Exit(1)
-	}
-	if r.Status == "succeeded" {
-		fmt.Fprintln(os.Stderr, "拒绝: 订单已成功，不可作废")
+	if err := canVoidRecord(&r); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 	fmt.Printf("安全检查通过: 未提交过付款 (status=%s)\n", r.Status)
@@ -122,6 +116,30 @@ func main() {
 
 	fmt.Printf("已作废: 兑换码 %d 条置为 revoked，订单记录已清空\n", touched)
 	fmt.Println("该接收方现在可以重新赠送。")
+}
+
+// formatOrderSummary 格式化订单摘要，使用主干现有恢复与替换计数字段。
+func formatOrderSummary(r *checkout.Record) string {
+	if r == nil {
+		return "订单: <无记录>"
+	}
+	return fmt.Sprintf("订单: user=@%s status=%s recovery_attempts=%d replacements=%d months=%d",
+		r.Username, r.Status, r.RecoveryAttempts, r.ReplacementCount, r.Months)
+}
+
+// canVoidRecord 校验订单是否满足安全作废条件（严禁作废已含付款证据或已成功的订单）。
+func canVoidRecord(r *checkout.Record) error {
+	if r == nil {
+		return errors.New("拒绝: 订单记录为空")
+	}
+	if r.SessionID != "" || r.URL != "" || r.PaymentMethod != "" ||
+		r.ConfirmParameters != "" || r.ConfirmKey != "" || r.SubmittedAt != 0 || r.PreflightSaved {
+		return errors.New("拒绝: 订单含付款证据，作废可能造成重复扣款或漏记")
+	}
+	if r.Status == "succeeded" {
+		return errors.New("拒绝: 订单已成功，不可作废")
+	}
+	return nil
 }
 
 // siteDB 返回站点库路径。它和保险库不在同一个文件里，所以单独一个变量；
